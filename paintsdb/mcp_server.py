@@ -1,120 +1,163 @@
-"""Authenticated loopback MCP server sharing the desktop Service instance."""
-import inspect
+"""Stateless Streamable HTTP endpoint for PaintsDB's local MCP tools."""
+import errno
 import json
+import logging
 import secrets
-import socket
 import threading
-import time
-from typing import Any
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import uvicorn
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from . import __version__
+from .mcp_tools import TOOLS, call_tool
 
-from .service import OPERATIONS
-
-
-DESCRIPTIONS = {
-    "status": "Текущий открытый файл, database_id и context. Получите context перед вызовами. После смены базы старый context недействителен.",
-    "create_database": "Создать новую SQLite-базу без перезаписи существующего файла и открыть её в приложении.",
-    "open_database": "Открыть существующую базу PaintsDB в интерфейсе. Некорректный файл не заменяет текущую базу.",
-    "save_component": "Создать или исправить компонент, алиасы и необязательную месячную цену. Для изменения нужны id и revision. Алиасы — список строк; price содержит period, package_price, volume_liters, grams_per_liter.",
-    "save_recipe": "Сохранить изготовление. Все реквизиты необязательны; дата по умолчанию сегодня. lines: [{component_id: int, mass_expression: str}]. Передавайте исходное выражение, включая кап=1г. Для правки обязательны id и revision. Полный исходный расчёт обязателен; неизвестные компоненты и отсутствующие цены дают ошибку.",
-    "calculate": "Рассчитать lines [{component_id, mass_expression}] по выбранному месяцу period. target_mass — необязательная масса партии. Нет цены: total=null и список missing, без частичной суммы.",
-    "apply_import": "Атомарно применить явно выбранные ключи selected_rows из preview_import. Повторы кода: выбрать ровно одну строку. Неполный прайс создаёт только компонент; чужие алиасы и рецепты сохраняются.",
-    "preview_import": "Проверить XLSX: вернуть token, строки с key, errors, warnings, selected. Ничего не записывает. period необязателен для переопределения месяца.",
-    "compare_recipes": "Сравнить от 1 до 12 рецептов одного цвета на 1000 г по ценам period. Не изменяет рецепты.",
-    "cost_history": "История стоимости ids в диапазоне start/end ГГГГ-ММ. mode: per_kg или batch. Для нескольких рецептов допускается только per_kg и один цвет.",
-    "list_recipes": "Поиск по реквизитам, фильтры color_code и manufactured_month. sort: created_at, updated_at, manufactured_on, color_code, name, mass_grams, cost. cost_mode: selected, snapshot, current, per_kg.",
-    "list_components": "Поиск query по коду, названию и алиасам; точные совпадения кода/алиаса выше. sort: code, name, price_per_gram, updated_at. При неоднозначном совпадении предложить выбор, не подставлять автоматически.",
-    "delete_component": "Удалить компонент по id и revision. Используемый в рецептах компонент удалить нельзя.",
-    "delete_recipe": "Удалить только указанный рецепт по id и revision. Другие варианты цвета сохраняются.",
-    "save_price": "Записать или обновить ценовые параметры component_id за period; нужна актуальная revision компонента. Исходные снимки рецептов не меняются.",
-    "delete_price": "Удалить месячную цену; нужна revision компонента. Снимки рецептов сохраняются, пересчёт может стать недоступен.",
-    "export_components": "Выгрузить компоненты и использованные месячные ценовые параметры в XLSX. Существующий файл не перезаписывается.",
-    "backup_database": "Создать согласованную резервную копию SQLite по новому пути path. Для восстановления открыть копию через open_database.",
-    "events": "Изменения интерфейса и MCP после номера after; содержит имена удалённых записей.",
-    "get_recipe": "Прочитать рецепт с исходными выражениями, снимком, выбранным и текущим расчётами. period необязателен.",
-    "get_component": "Прочитать компонент, алиасы, revision и полный месячный прайс.",
-    "evaluate_mass": "Безопасно вычислить выражение массы: числа, + - * /, скобки, кап. Без исполнения программного кода.",
-}
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+MAX_BODY = 8 * 1024 * 1024
 
 
-def build_mcp(service):
-    mcp = FastMCP("PaintsDB", host="127.0.0.1", stateless_http=True, json_response=True,
-                  instructions="Используйте paints_status и сохраняйте context для всех операций. При ошибке database_changed заново согласуйте базу. Не выдумывайте неизвестные реквизиты или коды. Все описательные поля рецепта необязательны.")
-    types = {"id": int, "component_id": int, "revision": int | None, "after": int,
-             "descending": bool, "lines": list[dict], "ids": list[int], "selected_rows": list[str],
-             "aliases": list[str] | None, "price": dict | None, "target_mass": float | None,
-             "package_price": float, "volume_liters": float, "grams_per_liter": float}
-
-    def register(operation):
-        method = getattr(service, operation)
-        params = [p.replace(annotation=types.get(p.name, str | None if p.default is None else str)) for p in inspect.signature(method).parameters.values()]
-        guarded = operation not in ("status", "events", "evaluate_mass")
-        if guarded:
-            default = None if operation in ("open_database", "create_database") else inspect.Parameter.empty
-            params.append(inspect.Parameter("context", inspect.Parameter.KEYWORD_ONLY, annotation=str | None, default=default))
-
-        def call(**kwargs):
-            context = kwargs.pop("context", None)
-            response = service.dispatch(operation, kwargs, context, source="mcp")
-            if not response["ok"]:
-                raise ToolError(json.dumps(response["error"], ensure_ascii=False))
-            return response
-
-        call.__name__ = "paints_" + operation
-        call.__doc__ = DESCRIPTIONS[operation]
-        call.__signature__ = inspect.Signature(params, return_annotation=dict[str, Any])
-        call.__annotations__ = {p.name: p.annotation for p in params}
-        call.__annotations__["return"] = dict[str, Any]
-        mcp.tool()(call)
-
-    for operation in OPERATIONS:
-        register(operation)
-    return mcp
+class RPCError(Exception):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
 
 
-class BearerOnly:
-    def __init__(self, app, token):
-        self.app, self.token = app, token
+def dispatch_rpc(service, method, params):
+    if method == "initialize":
+        requested = params.get("protocolVersion")
+        if not isinstance(requested, str):
+            raise RPCError(-32602, "Требуется protocolVersion")
+        return {"protocolVersion": requested if requested in VERSIONS else VERSIONS[0],
+                "capabilities": {"tools": {}}, "serverInfo": {"name": "PaintsDB", "version": __version__},
+                "instructions": "Сначала вызовите paints_status. Передавайте его context при работе с открытой базой."}
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": list(TOOLS.values())}
+    if method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments", {})
+        if not isinstance(name, str) or name not in TOOLS or not isinstance(arguments, dict):
+            raise RPCError(-32602, "Неизвестный инструмент или некорректные аргументы")
+        return call_tool(service, name, arguments)
+    raise RPCError(-32601, "Неизвестный метод MCP")
 
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            headers = dict(scope.get("headers", []))
-            auth = headers.get(b"authorization", b"").decode("latin1")
-            if not secrets.compare_digest(auth, "Bearer " + self.token) or b"origin" in headers:
-                await send({"type": "http.response.start", "status": 401, "headers": [(b"content-type", b"application/json")]})
-                await send({"type": "http.response.body", "body": b'{"error":"unauthorized"}'})
+
+class MCPRequest(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, payload=None, **headers):
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8") if payload is not None else b""
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        if data:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def authorized(self):
+        if self.path != "/mcp":
+            self.reply(404)
+        elif "Origin" in self.headers:
+            self.reply(403)
+        elif not secrets.compare_digest(self.headers.get("Authorization", "").encode("latin1"),
+                                        self.server.authorization):
+            self.reply(401, **{"WWW-Authenticate": 'Bearer realm="PaintsDB"'})
+        elif self.headers.get("MCP-Protocol-Version", VERSIONS[0]) not in VERSIONS:
+            self.reply(400)
+        else:
+            return True
+        return False
+
+    def do_GET(self):
+        if self.authorized():
+            self.reply(405, Allow="POST")
+
+    do_DELETE = do_GET
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.reply(415)
+            return
+        accepted = self.headers.get("Accept", "*/*").lower()
+        if "*/*" not in accepted and "application/json" not in accepted:
+            self.reply(406)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self.reply(411)
+            return
+        if not 0 <= length <= MAX_BODY:
+            self.reply(413)
+            return
+        self.connection.settimeout(15)
+        identity = None
+        try:
+            message = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+                raise RPCError(-32600, "Некорректный запрос JSON-RPC")
+            if "id" not in message and isinstance(message.get("method"), str):
+                self.reply(202)
                 return
-        await self.app(scope, receive, send)
+            identity = message.get("id")
+            if type(identity) not in (str, int):
+                identity = None
+                raise RPCError(-32600, "Некорректный идентификатор запроса")
+            if "method" not in message and ("result" in message or "error" in message):
+                self.reply(202)
+                return
+            if not isinstance(message.get("method"), str):
+                raise RPCError(-32600, "Отсутствует метод JSON-RPC")
+            params = message.get("params", {})
+            if not isinstance(params, dict):
+                raise RPCError(-32602, "Параметры должны быть объектом")
+            result = dispatch_rpc(self.server.service, message["method"], params)
+        except (UnicodeError, ValueError, RecursionError):
+            self.rpc_error(400, identity, -32700, "Некорректный JSON")
+        except RPCError as error:
+            self.rpc_error(400 if error.code == -32600 else 200, identity, error.code, str(error))
+        except TimeoutError:
+            self.reply(408)
+        except Exception:
+            logging.exception("Ошибка MCP")
+            self.rpc_error(500, identity, -32603, "Внутренняя ошибка MCP")
+        else:
+            self.reply(200, {"jsonrpc": "2.0", "id": identity, "result": result})
+
+    def rpc_error(self, status, identity, code, message):
+        self.reply(status, {"jsonrpc": "2.0", "id": identity, "error": {"code": code, "message": message}})
+
+
+class LoopbackServer(ThreadingHTTPServer):
+    allow_reuse_address = False
 
 
 class MCPServer:
     def __init__(self, service, port=47831, token=None):
         self.token = token or secrets.token_urlsafe(32)
-        self.mcp = build_mcp(service)
-        self.socket = socket.socket()
         try:
-            self.socket.bind(("127.0.0.1", port))
-        except OSError:
-            self.socket.bind(("127.0.0.1", 0))
-        self.port = self.socket.getsockname()[1]
+            httpd = LoopbackServer(("127.0.0.1", port), MCPRequest)
+        except OSError as exc:
+            if not port or exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                raise
+            httpd = LoopbackServer(("127.0.0.1", 0), MCPRequest)
+        httpd.service = service
+        httpd.authorization = ("Bearer " + self.token).encode("utf-8")
+        self.httpd = httpd
+        self.port = httpd.server_port
         self.url = f"http://127.0.0.1:{self.port}/mcp"
-        config = uvicorn.Config(BearerOnly(self.mcp.streamable_http_app(), self.token), log_level="warning", log_config=None, access_log=False)
-        self.server = uvicorn.Server(config)
-        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
+        self.thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
 
     def start(self):
         self.thread.start()
-        deadline = time.monotonic() + 10
-        while not self.server.started:
-            if not self.thread.is_alive() or time.monotonic() > deadline:
-                raise RuntimeError("Не удалось запустить локальный MCP")
-            time.sleep(0.02)
         return self
 
     def stop(self):
-        self.server.should_exit = True
-        self.thread.join(timeout=4)
-        self.socket.close()
+        if self.thread.is_alive():
+            self.httpd.shutdown()
+            self.thread.join()
+        self.httpd.server_close()

@@ -25,8 +25,11 @@ function notify(message, error = false, action = null) {
   if (action) $('#notice-action').onclick = action;
 }
 function status(message) { $('#status').textContent = message; }
+function mayDiscard() {
+  return !window.dirty || confirm('Изменения не сохранены. Продолжить без сохранения?');
+}
 function allowLeave() {
-  if (window.dirty && !confirm('Изменения не сохранены. Продолжить без сохранения?')) return false;
+  if (!mayDiscard()) return false;
   window.dirty = false; return true;
 }
 function beginEdit() { window.dirty = true; }
@@ -36,11 +39,15 @@ function setDatabase(s) {
   $('#database-name').title=s.path || '';
   $$('.needs-db').forEach(b=>b.disabled=!state.context);
 }
-function showDialog(heading, body, buttons, wide=false) {
+function showDialog(heading, body, buttons, {wide=false, editsForm=false, databaseBound=false} = {}) {
   const dialog=$('#dialog'); if(dialog.open) dialog.close(); dialog.className=wide?'import-dialog':'';
+  dialog.dataset.databaseBound=String(databaseBound);
   $('#dialog-content').innerHTML=`<div class="dialog-head"><h2>${esc(heading)}</h2><button class="quiet icon" data-close aria-label="Закрыть">×</button></div><div class="dialog-body">${body}<div id="dialog-error" class="error-text" role="alert"></div></div><div class="dialog-foot">${buttons}</div>`;
-  $$('[data-close]',dialog).forEach(b=>b.onclick=()=>{if(!window.dirty || confirm('Закрыть без сохранения изменений?')) {window.dirty=false;dialog.close();}});
-  dialog.oncancel=e=>{if(window.dirty&&!confirm('Закрыть без сохранения изменений?')) e.preventDefault();else window.dirty=false;};
+  const canClose = () => !editsForm || allowLeave();
+  $$('[data-close]', dialog).forEach(button => button.onclick = () => {
+    if (canClose()) dialog.close();
+  });
+  dialog.oncancel = event => { if (!canClose()) event.preventDefault(); };
   dialog.showModal();
 }
 async function runForm(button, task) {
@@ -50,13 +57,13 @@ async function runForm(button, task) {
 
 async function fileAction(kind) {
   $('#file-menu').hidden=true;
-  if(['create','open'].includes(kind)&&!allowLeave()) return;
   const expected=state.context;
   const path=await window.pywebview.api.choose_file(kind); if(!path)return;
   try {
     if(kind==='backup') {await api('backup_database',{path},expected);notify('Резервная копия сохранена');return;}
+    if (!mayDiscard()) return;
     const s=await api(kind==='create'?'create_database':'open_database',{path},expected);
-    setDatabase(s);state.editor=null;state.selected.clear();state.compareIds=[];state.view='recipes';state.query='';await render();
+    window.dirty=false;setDatabase(s);state.editor=null;state.selected.clear();state.compareIds=[];state.view='recipes';state.query='';await render();
   } catch(e){notify(e.message,true);}
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-file]');if(b)fileAction(b.dataset.file);});
@@ -66,6 +73,38 @@ $$('[data-view]').forEach(b=>b.onclick=async()=>{if(!allowLeave())return;state.v
 $('#mcp-button').onclick=async()=>{
   $('#file-menu').hidden=true;const s=await window.pywebview.api.mcp_settings();
   showDialog('Подключение MCP',`<div class="field"><label for="mcp-url">Адрес</label><input id="mcp-url" class="token" readonly value="${esc(s.url)}"></div><div class="field" style="margin-top:16px"><label for="mcp-token">Bearer-токен</label><input id="mcp-token" class="token" readonly value="${esc(s.token)}"></div>`,`<button data-close>Закрыть</button>`);
+};
+
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+let themePreference = 'system';
+function applyTheme(preference) {
+  themePreference = preference;
+  const dark = preference === 'dark' || (preference === 'system' && systemDark.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  window.pywebview?.api?.set_titlebar_dark(dark);
+}
+applyTheme(themePreference);
+systemDark.addEventListener('change', () => applyTheme(themePreference));
+
+$('#settings-button').onclick = () => {
+  $('#file-menu').hidden = true;
+  showDialog('Настройки', `<label class="field">Тема оформления
+    <select id="theme-choice"><option value="system">Как в Windows</option>
+    <option value="light">Светлая</option><option value="dark">Тёмная</option></select></label>`,
+    '<button data-close>Закрыть</button>');
+  const choice = $('#theme-choice');
+  choice.value = themePreference;
+  choice.onchange = async () => {
+    choice.disabled = true;
+    try {
+      applyTheme(await window.pywebview.api.set_theme(choice.value));
+    } catch (error) {
+      choice.value = themePreference;
+      $('#dialog-error').textContent = String(error.message || error);
+    } finally {
+      choice.disabled = false;
+    }
+  };
 };
 
 function sortHead(label,key,kind,numeric=false) {
@@ -122,7 +161,7 @@ async function componentDialog(id) {
   try {
     const context=state.context,c=id?await api('get_component',{id}):{code:'',name:'',aliases:[],prices:[]};
     let price=c.prices.find(p=>p.period===state.period)||c.prices.find(p=>p.period<state.period);
-    showDialog(id?'Компонент':'Новый компонент',`<div class="form-grid" style="grid-template-columns:1fr 2fr">${field('Код','c-code',c.code)}${field('Название','c-name',c.name)}${field('Алиасы через точку с запятой','c-aliases',c.aliases.join('; '),'text','full')}</div><h3>Цена</h3><div class="form-grid" style="grid-template-columns:1fr 1fr">${field('Месяц','c-period',state.period,'month')}${field('Цена упаковки, ₽','c-price',price?.package_price??'')}${field('Объём упаковки, л','c-volume',price?.volume_liters??'')}${field('Масса литра, г','c-density',price?.grams_per_liter??'')}</div><div id="price-preview" class="sub" style="margin-top:12px"></div>${id?`<details><summary>История цен (${c.prices.length})</summary><div class="history-table"><table><thead><tr><th>Месяц</th><th class="num">Упаковка, ₽</th><th class="num">Цена, ₽/г</th><th></th></tr></thead><tbody>${c.prices.map(p=>`<tr><td><button class="row-open" data-price="${p.period}">${p.period}</button></td><td class="num">${fmt(p.package_price)}</td><td class="num">${fmt(p.price_per_gram)}</td><td><button class="quiet icon" data-delete-price="${p.period}" aria-label="Удалить цену ${p.period}">×</button></td></tr>`).join('')}</tbody></table></div></details>`:''}`,`${id?'<button id="delete-component" class="danger" style="margin-right:auto">Удалить</button>':''}<button data-close>Отмена</button><button id="save-component" class="primary">Сохранить</button>`);
+    showDialog(id?'Компонент':'Новый компонент',`<div class="form-grid" style="grid-template-columns:1fr 2fr">${field('Код','c-code',c.code)}${field('Название','c-name',c.name)}${field('Алиасы через точку с запятой','c-aliases',c.aliases.join('; '),'text','full')}</div><h3>Цена</h3><div class="form-grid" style="grid-template-columns:1fr 1fr">${field('Месяц','c-period',state.period,'month')}${field('Цена упаковки, ₽','c-price',price?.package_price??'')}${field('Объём упаковки, л','c-volume',price?.volume_liters??'')}${field('Масса литра, г','c-density',price?.grams_per_liter??'')}</div><div id="price-preview" class="sub" style="margin-top:12px"></div>${id?`<details><summary>История цен (${c.prices.length})</summary><div class="history-table"><table><thead><tr><th>Месяц</th><th class="num">Упаковка, ₽</th><th class="num">Цена, ₽/г</th><th></th></tr></thead><tbody>${c.prices.map(p=>`<tr><td><button class="row-open" data-price="${p.period}">${p.period}</button></td><td class="num">${fmt(p.package_price)}</td><td class="num">${fmt(p.price_per_gram)}</td><td><button class="quiet icon" data-delete-price="${p.period}" aria-label="Удалить цену ${p.period}">×</button></td></tr>`).join('')}</tbody></table></div></details>`:''}`,`${id?'<button id="delete-component" class="danger" style="margin-right:auto">Удалить</button>':''}<button data-close>Отмена</button><button id="save-component" class="primary">Сохранить</button>`, {editsForm:true, databaseBound:true});
     const update=()=>{const p=Number($('#c-price').value.replace(',','.')),v=Number($('#c-volume').value.replace(',','.')),d=Number($('#c-density').value.replace(',','.'));$('#price-preview').textContent=($('#c-price').value!==''&&p>=0&&v>0&&d>0)?`${fmt(v*d)} г · ${fmt(p/(v*d))} ₽/г`:'';};update();
     $$('input',$('#dialog')).forEach(e=>e.oninput=()=>{beginEdit();update();});
     $$('[data-price]').forEach(b=>b.onclick=()=>{price=c.prices.find(p=>p.period===b.dataset.price);$('#c-period').value=price.period;$('#c-price').value=price.package_price;$('#c-volume').value=price.volume_liters;$('#c-density').value=price.grams_per_liter;update();});
@@ -133,11 +172,13 @@ async function componentDialog(id) {
 }
 
 async function openRecipe(id,duplicate=false) {
-  if(!allowLeave())return;
+  if(!mayDiscard())return;
+  const context=state.context;
   try {
-    const r=id?await api('get_recipe',{id,period:state.period}):{name:'',color_code:'',brand:'',vehicle:'',work_order:'',comment:'',manufactured_on:state.today,lines:[{component_id:null,mass_expression:'',code:'',name:''}]};
+    const r=id?await api('get_recipe',{id,period:state.period},context):{name:'',color_code:'',brand:'',vehicle:'',work_order:'',comment:'',manufactured_on:state.today,lines:[{component_id:null,mass_expression:'',code:'',name:''}]};
+    if(context!==state.context)return;
     if(duplicate){delete r.id;delete r.revision;delete r.snapshot_total;r.manufactured_on=state.today;}
-    state.editor={...r,context:state.context};state.view='recipes';state.historyMode='per_kg';window.dirty=duplicate;await render();
+    state.editor={...r,context};state.view='recipes';state.historyMode='per_kg';window.dirty=duplicate;await render();
   }catch(e){notify(e.message,true);}
 }
 function readEditor() {
@@ -150,11 +191,11 @@ function lineMarkup(line,i) {
 async function renderEditor() {
   const r=state.editor;
   main.innerHTML=`<div class="editor"><div class="titlebar"><button id="back" class="quiet">← Рецепты</button><h1>${r.id?esc(title(r)):'Новый рецепт'}</h1><div class="actions">${r.id?'<button id="duplicate">Копировать</button>':''}<button id="save-recipe" class="primary">Сохранить</button></div></div>
-  <div class="form-grid">${field('Название','r-name',r.name)}${field('Код цвета','r-color_code',r.color_code)}${field('Марка краски','r-brand',r.brand)}${field('Автомобиль','r-vehicle',r.vehicle)}${field('Заказ-наряд','r-work_order',r.work_order)}${field('Дата изготовления','r-manufactured_on',r.manufactured_on,'date')}<label class="field full"><span>Комментарий</span><textarea id="r-comment">${esc(r.comment)}</textarea></label></div>
   <div class="split"><h3>Состав</h3><label class="sub">Цены <input id="calc-period" type="month" value="${state.period}"></label></div>
   <div class="table-wrap"><table><thead><tr><th>Компонент</th><th>Масса или выражение</th><th class="num">Масса, г</th><th class="num">Стоимость, ₽</th><th style="width:42px"></th></tr></thead><tbody id="lines">${r.lines.map(lineMarkup).join('')}</tbody></table></div>
   <div class="editor-buttons"><button id="add-line">Добавить строку</button>${r.id?'<button id="delete-recipe" class="quiet danger">Удалить рецепт</button>':''}</div><div id="editor-error" class="error-text" role="alert"></div>
   <div class="totals"><div class="total"><span>Масса, г</span><strong id="total-mass">—</strong></div><div class="total"><span>Стоимость, ₽</span><strong id="total-cost">—</strong></div><div class="total"><span>За 1 кг, ₽</span><strong id="total-kg">—</strong></div>${r.id?`<div class="total"><span>При сохранении, ₽</span><strong>${fmt(r.snapshot_total)}</strong></div><div class="total"><span>Текущая, ₽</span><strong>${fmt(r.current?.total)}</strong></div>`:''}</div>
+  <div class="form-grid">${field('Название','r-name',r.name)}${field('Код цвета','r-color_code',r.color_code)}${field('Марка краски','r-brand',r.brand)}${field('Автомобиль','r-vehicle',r.vehicle)}${field('Заказ-наряд','r-work_order',r.work_order)}${field('Дата изготовления','r-manufactured_on',r.manufactured_on,'date')}<label class="field full"><span>Комментарий</span><textarea id="r-comment">${esc(r.comment)}</textarea></label></div>
   ${r.id?`<details><summary>Исходный расчёт</summary><table><thead><tr><th>Компонент</th><th>Выражение</th><th class="num">Цена, ₽/г</th><th>Месяц прайса</th><th class="num">Стоимость, ₽</th></tr></thead><tbody>${r.lines.map(l=>`<tr><td>${esc(l.code)}</td><td>${esc(l.mass_expression)}</td><td class="num">${fmt(l.snapshot_price)}</td><td>${esc(l.snapshot_period)}</td><td class="num">${fmt(l.snapshot_price*l.mass_grams)}</td></tr>`).join('')}</tbody></table></details><div id="history"></div>`:''}</div>`;
   $('#back').onclick=()=>{if(allowLeave()){state.editor=null;render();}};$('#duplicate')?.addEventListener('click',()=>openRecipe(r.id,true));
   $$('.form-grid input,.form-grid textarea',main).forEach(e=>e.oninput=()=>{beginEdit();readEditor();});
@@ -216,12 +257,12 @@ async function historyPanel(ids,container,comparison) {
   $$('input,select',container).forEach(e=>e.onchange=update);await update();
 }
 function drawChart(data) {
-  const palette=['#0078d4','#c76413','#107c10','#8764b8','#c239b3','#038387','#a4262c','#5c2d91','#486860','#8c6b22','#4f6bed','#737373'];
+  const palette=data.series.map((_, index) => `var(--series-${index + 1})`);
   const values=data.series.flatMap(s=>s.values.map(v=>v.total).filter(v=>v!==null));
   const maximum=Math.max(...values,1)*1.1,width=960,height=250,left=78,right=18,top=16,bottom=37;
   const x=i=>left+i*(width-left-right)/Math.max(data.periods.length-1,1), y=n=>height-bottom-n/maximum*(height-top-bottom);
-  let svg='';for(let i=0;i<=4;i++){const v=maximum*i/4,yy=y(v);svg+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" stroke="#e5e5e5"/><text x="${left-10}" y="${yy+4}" text-anchor="end" fill="#666" font-size="11">${fmt(v)}</text>`;}
-  const step=Math.max(1,Math.ceil(data.periods.length/12));data.periods.forEach((p,i)=>{if(i%step===0||i===data.periods.length-1)svg+=`<text x="${x(i)}" y="${height-10}" text-anchor="middle" fill="#666" font-size="11">${p}</text>`;});
+  let svg='';for(let i=0;i<=4;i++){const v=maximum*i/4,yy=y(v);svg+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" stroke="var(--border)"/><text x="${left-10}" y="${yy+4}" text-anchor="end" fill="var(--muted)" font-size="11">${fmt(v)}</text>`;}
+  const step=Math.max(1,Math.ceil(data.periods.length/12));data.periods.forEach((p,i)=>{if(i%step===0||i===data.periods.length-1)svg+=`<text x="${x(i)}" y="${height-10}" text-anchor="middle" fill="var(--muted)" font-size="11">${p}</text>`;});
   data.series.forEach((s,k)=>{let segment='';s.values.forEach((v,i)=>{if(v.total===null){if(segment)svg+=`<path d="${segment}" fill="none" stroke="${palette[k]}" stroke-width="2"/>`;segment='';return;}segment+=(segment?' L':'M')+x(i)+' '+y(v.total);svg+=`<circle cx="${x(i)}" cy="${y(v.total)}" r="4" fill="${palette[k]}"><title>${esc(title(s))} · ${data.periods[i]} · ${fmt(v.total)} ${data.mode==='per_kg'?'₽/кг':'₽'}</title></circle>`;});if(segment)svg+=`<path d="${segment}" fill="none" stroke="${palette[k]}" stroke-width="2" pointer-events="none"/>`;});
   const gaps=data.series.some(s=>s.values.some(v=>v.total===null));
   return `<div class="chart"><div class="split"><div class="legend">${data.series.map((s,k)=>`<span><i style="background:${palette[k]}"></i>${esc(title(s))} · ${displayDate(s.manufactured_on)}</span>`).join('')}</div><span class="sub">${data.mode==='per_kg'?'₽/кг':'₽ за партию'}</span></div><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="График стоимости по месяцам">${svg}</svg>${gaps?'<div class="sub">Разрывы: нет цен для полного расчёта</div>':''}</div><details><summary>Значения по месяцам</summary><div class="chart-table"><table><thead><tr><th>Месяц</th>${data.series.map(s=>`<th class="num">${esc(title(s))}</th>`).join('')}</tr></thead><tbody>${data.periods.map((p,i)=>`<tr><td>${p}</td>${data.series.map(s=>`<td class="num" title="${esc(s.values[i].missing.join(', '))}">${s.values[i].total===null?'Нет цены: '+esc(s.values[i].missing.join(', ')):fmt(s.values[i].total)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
@@ -230,7 +271,7 @@ function drawChart(data) {
 async function importDialog() {
   const context=state.context,path=await window.pywebview.api.choose_file('import');if(!path)return;
   let preview=null;
-  showDialog('Импорт компонентов',`<div class="import-path">${esc(path)}</div><div class="import-toolbar"><label>Месяц <input id="import-period" type="month" aria-label="Месяц импорта"></label><button id="check-import">Проверить</button><span id="import-summary" class="sub"></span></div><div id="import-rows"></div>`,`<span class="sub" id="selected-count"></span><button data-close>Отмена</button><button id="apply-import" class="primary" disabled>Импортировать выбранные</button>`,true);
+  showDialog('Импорт компонентов',`<div class="import-path">${esc(path)}</div><div class="import-toolbar"><label>Месяц <input id="import-period" type="month" aria-label="Месяц импорта"></label><button id="check-import">Проверить</button><span id="import-summary" class="sub"></span></div><div id="import-rows"></div>`,`<span class="sub" id="selected-count"></span><button data-close>Отмена</button><button id="apply-import" class="primary" disabled>Импортировать выбранные</button>`, {wide:true, databaseBound:true});
   const selected=()=>$$('[data-import-row]:checked').map(b=>b.dataset.importRow);
   const update=()=>{const count=selected().length;$('#selected-count').textContent=preview?`Выбрано ${count} из ${preview.rows.length}`:'';$('#apply-import').disabled=!count;};
   const check=async()=>{const b=$('#check-import');b.disabled=true;$('#dialog-error').textContent='';$('#apply-import').disabled=true;
@@ -251,12 +292,39 @@ async function poll() {
   try {
     const result=await api('events',{after:state.sequence});
     const switched=result.context!==state.context;
-    if(switched){setDatabase(result);state.selected.clear();state.compareIds=[];if(!window.dirty&&!$('#dialog').open){state.editor=null;await render();}else notify('Открыта другая база. Несохранённая форма относится к прежней базе',true);}
+    if (switched) {
+      setDatabase(result);
+      state.selected.clear();
+      state.compareIds = [];
+      const dialog = $('#dialog');
+      if (window.dirty) {
+        notify('Открыта другая база. Несохранённая форма относится к прежней базе', true);
+        if (dialog.open && dialog.dataset.databaseBound === 'true') {
+          dialog.addEventListener('close', () => render(), {once:true});
+        }
+      } else {
+        if (dialog.open && dialog.dataset.databaseBound === 'true') dialog.close();
+        state.editor = null;
+        await render();
+      }
+    }
     state.sequence=result.sequence;
-    const changes=result.items.filter(e=>e.source==='mcp'&&e.entity!=='database');
+    const changes=result.items.filter(e=>e.context===state.context&&e.source==='mcp'&&e.entity!=='database');
     if(changes.length){const last=changes.at(-1);notify(`${last.action}: ${last.label||last.count} · MCP`,false,last.action.startsWith('Удалён')||last.action.startsWith('Удалена')?null:async()=>{if(!allowLeave())return;if($('#dialog').open)$('#dialog').close();if(last.entity==='recipe')await openRecipe(last.ids[0]);else{state.view='components';state.editor=null;await render();if(last.ids.length===1)await componentDialog(last.ids[0]);}});
       if(!window.dirty&&!$('#dialog').open&&!state.editor)await render();
     }
   }catch(e){status(e.message);}finally{polling=false;}
 }
-window.addEventListener('pywebviewready',async()=>{try{setDatabase(await api('status'));await render();window.appReady=true;setInterval(poll,1200);if(window.startupError)notify(window.startupError,true);}catch(e){notify(e.message,true);}});
+window.addEventListener('pywebviewready', async () => {
+  try {
+    const preferences = await window.pywebview.api.get_preferences();
+    applyTheme(preferences.theme);
+    setDatabase(await api('status'));
+    await render();
+    window.appReady = true;
+    setInterval(poll, 1200);
+    if (preferences.startup_error) notify(preferences.startup_error, true);
+  } catch (error) {
+    notify(error.message, true);
+  }
+});

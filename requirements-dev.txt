@@ -1,3 +1,7 @@
--r requirements.txt
-pyinstaller==6.22.3
+-r requirements-lock.txt
 pytest==9.1.1
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+# Independent protocol client for integration tests
+mcp==1.30.0
+httpx==0.29.0

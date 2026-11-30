@@ -46,6 +46,16 @@ def test_control_example_snapshot_history_and_comparison(service):
     assert call(s,"get_recipe",id=second["id"])["snapshot_mass"]==500
 
 
+def test_list_uses_missing_prices_for_displayed_cost_mode(service):
+    _, recipe = setup_recipe(service)
+    selected = call(service, "list_recipes", period="2026-06", cost_mode="selected")[0]
+    assert selected["cost"] is None and selected["missing"] == ["A", "B", "C"]
+    snapshot = call(service, "list_recipes", period="2026-06", cost_mode="snapshot")[0]
+    assert snapshot["cost"] == recipe["snapshot_total"] and snapshot["missing"] == []
+    current = call(service, "list_recipes", period="2026-06", cost_mode="current")[0]
+    assert (current["cost"], current["missing"]) == (recipe["current"]["total"], recipe["current"]["missing"])
+
+
 def test_optional_fields_and_expression_persistence(service):
     c=component(service)
     r=call(service,"save_recipe",lines=[dict(component_id=c["id"],mass_expression="20+15+кап")])

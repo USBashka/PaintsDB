@@ -16,7 +16,8 @@ def now():
 
 
 class Service:
-    def __init__(self):
+    def __init__(self, on_database_opened=None):
+        self.on_database_opened = on_database_opened
         self.lock = threading.RLock()
         self.db = None
         self.path = None
@@ -115,6 +116,11 @@ class Service:
         self.context = str(uuid.uuid4())
         self.previews.clear()
         self.event("Открыта база", "database", [], target.name)
+        if self.on_database_opened:
+            try:
+                self.on_database_opened(target)
+            except OSError:
+                logging.exception("Не удалось запомнить открытую базу")
         return self.status()
 
     def backup_database(self, path):
@@ -274,7 +280,7 @@ class Service:
     def save_recipe(self, lines, name="", color_code="", brand="", vehicle="", work_order="", comment="", manufactured_on=None, id=None, revision=None):
         fields = {k: text(v, k) for k, v in dict(name=name, color_code=color_code, brand=brand, vehicle=vehicle, work_order=work_order, comment=comment).items()}
         fields["manufactured_on"] = recipe_date(manufactured_on)
-        old = self.get_recipe(id) if id is not None else None
+        old = self._recipe_with_lines(id) if id is not None else None
         if old:
             self.check_revision(old, revision)
         normalized = [(r.get("component_id"), r.get("mass_expression", "")) for r in lines]
@@ -295,11 +301,22 @@ class Service:
         self.event("Изменён рецепт" if old else "Добавлен рецепт", "recipe", [id], fields["color_code"] + " · " + (fields["name"] or f"Рецепт {id}"))
         return self.get_recipe(id)
 
-    def get_recipe(self, id, period=None):
+    def _recipe_lines(self, identity):
+        rows = self.db.execute("""SELECT l.*, c.code, c.name FROM recipe_lines l
+            JOIN components c ON c.id=l.component_id WHERE recipe_id=? ORDER BY position""", (identity,))
+        return [dict(row) for row in rows]
+
+    def _recipe_with_lines(self, id):
         result = self.row("recipes", id)
-        result["lines"] = [dict(r) for r in self.db.execute("SELECT l.*,c.code,c.name FROM recipe_lines l JOIN components c ON c.id=l.component_id WHERE recipe_id=? ORDER BY position", (id,))]
-        result["calculation"] = self.calculate(result["lines"], month(period or date.today().strftime("%Y-%m")))
-        result["current"] = self.calculate(result["lines"], date.today().strftime("%Y-%m"))
+        result["lines"] = self._recipe_lines(id)
+        return result
+
+    def get_recipe(self, id, period=None):
+        result = self._recipe_with_lines(id)
+        current = date.today().strftime("%Y-%m")
+        selected = month(period or current)
+        result["calculation"] = self.calculate(result["lines"], selected)
+        result["current"] = result["calculation"] if selected == current else self.calculate(result["lines"], current)
         return result
 
     def list_recipes(self, query="", color_code=None, manufactured_month=None, period=None, cost_mode="selected", sort="created_at", descending=True):
@@ -320,10 +337,14 @@ class Service:
                 continue
             if query and not any(query in r[k].casefold() for k in ("name", "color_code", "brand", "vehicle", "work_order", "comment")):
                 continue
-            full = self.get_recipe(r["id"], period)
             r["mass_grams"] = r["snapshot_mass"]
-            r["cost"] = {"selected": full["calculation"]["total"], "snapshot": r["snapshot_total"], "current": full["current"]["total"], "per_kg": full["calculation"]["per_kg"]}[cost_mode]
-            r["missing"] = full["calculation"]["missing"]
+            if cost_mode == "snapshot":
+                r["cost"], r["missing"] = r["snapshot_total"], []
+            else:
+                price_month = date.today().strftime("%Y-%m") if cost_mode == "current" else period
+                calculation = self.calculate(self._recipe_lines(r["id"]), price_month)
+                r["cost"] = calculation["per_kg" if cost_mode == "per_kg" else "total"]
+                r["missing"] = calculation["missing"]
             items.append(r)
         return self.sorted_items(items, sort, descending)
 
@@ -338,7 +359,7 @@ class Service:
     def compare_recipes(self, ids, period):
         if not 1 <= len(ids) <= 12 or len(set(ids)) != len(ids):
             raise DomainError("Выберите от 1 до 12 разных рецептов")
-        recipes = [self.get_recipe(i, period) for i in ids]
+        recipes = [self._recipe_with_lines(i) for i in ids]
         if len({r["color_code"].casefold() for r in recipes}) > 1:
             raise DomainError("Для сравнения выберите рецепты одного цвета")
         return [{"id": r["id"], "name": r["name"], "color_code": r["color_code"], "manufactured_on": r["manufactured_on"], "snapshot_total": r["snapshot_total"], "snapshot_mass": r["snapshot_mass"], "calculation": self.calculate(r["lines"], period, 1000)} for r in recipes]
@@ -347,7 +368,7 @@ class Service:
         periods = months_between(start, end)
         if mode not in ("per_kg", "batch") or not 1 <= len(ids) <= 12:
             raise DomainError("Неверные параметры графика")
-        recipes = [self.get_recipe(i) for i in ids]
+        recipes = [self._recipe_with_lines(i) for i in ids]
         if len(recipes) > 1 and (mode != "per_kg" or len({r["color_code"].casefold() for r in recipes}) != 1):
             raise DomainError("Сравнение выполняется для одного цвета на 1 кг")
         return {"periods": periods, "mode": mode, "series": [dict(id=r["id"], name=r["name"], manufactured_on=r["manufactured_on"], values=[self.calculate(r["lines"], p, 1000 if mode == "per_kg" else None) for p in periods]) for r in recipes]}

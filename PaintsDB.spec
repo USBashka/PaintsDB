@@ -1,19 +1,20 @@
-# Build from a clean, locked Windows x64 environment.
+# Windows x64, system WebView2 Runtime
 from PyInstaller.utils.hooks import copy_metadata
 
-datas = [('paintsdb/ui', 'paintsdb/ui'), ('paintsdb/schema.sql', 'paintsdb')]
-datas += copy_metadata('mcp') + copy_metadata('pywebview')
-a = Analysis(['main.py'], pathex=[], binaries=[], datas=datas,
-    hiddenimports=['webview.platforms.qt', 'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets',
-                   'PySide6.QtWebChannel', 'uvicorn.logging', 'uvicorn.loops.asyncio',
-                   'uvicorn.protocols.http.h11_impl', 'uvicorn.lifespan.on'],
+a = Analysis(
+    ['main.py'],
+    pathex=[], binaries=[],
+    datas=[('paintsdb/ui', 'paintsdb/ui'), ('paintsdb/schema.sql', 'paintsdb')] + copy_metadata('pywebview'),
+    hiddenimports=['webview.platforms.winforms', 'webview.platforms.edgechromium'],
     hookspath=[], hooksconfig={}, runtime_hooks=[],
-    excludes=['tkinter','PyQt5','PyQt6','PySide2','clr','pythonnet','webview.platforms.winforms',
-              'webview.platforms.edgechromium','webview.platforms.cef','webview.platforms.gtk',
-              'webview.platforms.cocoa','pytest','unittest','IPython','pandas','numpy'],
-    noarchive=False)
+    excludes=['webview.platforms.qt', 'webview.platforms.cef', 'webview.platforms.mshtml',
+              'webview.platforms.gtk', 'webview.platforms.cocoa', 'webview.platforms.android',
+              'PySide6', 'PyQt6', 'tkinter', 'mcp', 'uvicorn', 'pydantic', 'cryptography',
+              'pytest', 'IPython', 'pandas', 'numpy', 'setuptools', 'cffi._shimmed_dist_utils'],
+)
+# pywebview also ships helpers for Android and the old IE control.
+unused_helpers = ('pywebview-android.jar', 'WebBrowserInterop.x86.dll', 'WebBrowserInterop.x64.dll')
+a.datas = [entry for entry in a.datas if not entry[0].endswith(unused_helpers)]
+a.binaries = [entry for entry in a.binaries if not entry[0].endswith(unused_helpers)]
 pyz = PYZ(a.pure)
-exe = EXE(pyz,a.scripts,a.binaries,a.datas,[], name='PaintsDB', debug=False,
-          bootloader_ignore_signals=False, strip=False, upx=False, console=False,
-          disable_windowed_traceback=False, target_arch=None, codesign_identity=None,
-          entitlements_file=None)
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name='PaintsDB', console=False, upx=False)

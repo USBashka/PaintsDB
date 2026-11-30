@@ -4,7 +4,7 @@
 
 ## Запуск EXE
 
-Скачайте [готовый выпуск](https://github.com/USBashka/PaintsDB/releases/latest), распакуйте ZIP и откройте `PaintsDB.exe`. После сборки из исходников файл находится в `dist/PaintsDB.exe`. Python и WebView2 устанавливать не требуется: Python, Qt и браузерный движок включены в EXE. Первый запуск распаковывает их во временную папку. База хранится отдельно от EXE.
+Распакуйте `dist/PaintsDB-1.1.0-win-x64.zip` и откройте `PaintsDB.exe`. Приложение для Windows 10/11 x64 использует установленный системный WebView2. Python входит в EXE. Если на компьютере отсутствует движок, установите [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 Для знакомства выберите **Файл → Открыть базу** и `demo/Демонстрация.paintsdb`. Это синтетические данные: три компонента, три рецепта, цены за июль, сентябрь и октябрь 2026 года. Август использует июльский прайс. Для собственных данных выберите **Файл → Создать базу**.
 
@@ -18,25 +18,29 @@
 - **Экспорт Excel:** компоненты и использованные ценовые параметры. Сохраняется фактический месяц цены, включая перенесённый прайс. Алиасы и рецепты не входят в обмен и не удаляются при повторном импорте.
 - **Резервирование:** **Файл → Резервная копия** создаёт согласованный файл SQLite. Для восстановления откройте копию. Существующие файлы при создании базы, копии и экспорте не перезаписываются.
 
-Настройки и журнал ошибок: `%LOCALAPPDATA%/PaintsDB/`. Последняя база открывается после перезапуска. Работают поиск, фильтры и сортировки в обоих направлениях. Уведомления MCP хранятся только во время работы приложения.
+В **Файл → Настройки → Тема оформления** доступны светлая и тёмная темы, а также режим «Как в Windows». Выбор действует сразу и сохраняется между запусками.
+
+Настройки и журнал ошибок находятся в `%LOCALAPPDATA%/PaintsDB/`. Последняя база открывается после перезапуска. Работают поиск, фильтры и сортировки в обоих направлениях. Уведомления MCP хранятся только во время работы приложения.
+
+## Работа с ИИ
+
+Откройте базу в PaintsDB. Загрузите навык `skills/paintsdb-recipes` в харнесс с доступом к локальному PowerShell или укажите ему путь к `SKILL.md`. Встроенный клиент автоматически находит работающее приложение и вызывает его инструменты. Для обычного MCP-клиента также доступен Streamable HTTP. [Инструкции и примеры](docs/MCP.md)
 
 ## Исходный код и сборка
 
-Python 3.12 x64, Windows 10/11 x64:
+Сборка выполняется в PowerShell из корня репозитория с Python 3.12 x64.
 
 ```powershell
 py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
-.venv\Scripts\python.exe main.py
-.venv\Scripts\python.exe -m pytest -q --basetemp=.test-local
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\python.exe -X utf8 scripts\gui_check.py
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-.venv\Scripts\python.exe scripts\package.py
+.\.venv\Scripts\python.exe scripts\package.py
 ```
 
-Полный набор зависимостей закреплён в `requirements-lock.txt`. Создать новую синтетическую базу: `.venv\Scripts\python.exe scripts\create_demo.py demo\Новая-демонстрация.paintsdb`.
+Для запуска из исходников достаточно `requirements-lock.txt`. Пакеты для сборки и независимый MCP-клиент для тестов перечислены в `requirements-dev.txt`. Для отдельного профиля укажите `--data-dir <каталог>` или `PAINTSDB_DATA_DIR`. Проверка собранного приложения выполняется с параметрами `--database <база> --data-dir <профиль> --smoke <результат.json>`.
 
-Проверка настоящего Qt-интерфейса со скриншотами: `.venv\Scripts\python.exe scripts\gui_check.py`. Проверка EXE: `PaintsDB.exe --database <база> --data-dir <папка-проверки> --smoke <результат.json>`.
+В репозиторий входит синтетическая демонстрационная база. Создать ещё одну можно командой `.\.venv\Scripts\python.exe scripts\create_demo.py demo\Пример.paintsdb`.
 
-Инвентаризационные XLSX и рабочие базы исключены из Git; разрешена только синтетическая демонстрационная база. Документы практики и сведения предприятия в репозиторий не включены.
-
-[Подключение MCP](docs/MCP.md) · [Архитектура](docs/ARCHITECTURE.md) · [Проверки выпуска](docs/VALIDATION.md) · [Навык для ИИ](skills/paintsdb-recipes/SKILL.md)
+[Архитектура](docs/ARCHITECTURE.md) · [Проверки сборки](docs/VALIDATION.md) · [Навык PaintsDB](skills/paintsdb-recipes/SKILL.md)
