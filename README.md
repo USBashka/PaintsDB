@@ -1,6 +1,6 @@
 <h1><img src="docs/images/paintsdb.png" width="64" height="64" alt=""> &nbsp;PaintsDB</h1>
 
-![Made with Codex](docs/images/made-with-codex.svg) ![Python](docs/images/python.svg) ![Windows x64](docs/images/windows-x64.svg)
+![Made with Codex](docs/images/made-with-codex.svg) ![Python](docs/images/python.svg) ![WebView2](docs/images/webview2.svg) ![Windows x64](docs/images/windows-x64.svg)
 
 Десктопное приложение для учёта рецептов красок: компоненты, месячные цены, записи изготовлений, расчёт стоимости, сравнение на 1 кг, Excel и MCP.
 
