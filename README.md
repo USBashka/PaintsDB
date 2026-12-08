@@ -2,6 +2,8 @@
 
 Десктопное приложение для учёта рецептов красок: компоненты, месячные цены, записи изготовлений, расчёт стоимости, сравнение на 1 кг, Excel и MCP.
 
+![Сравнение двух рецептов цвета DEMO-101 по составу и стоимости за килограмм](docs/screenshots/compare.png)
+
 ## Запуск EXE
 
 Распакуйте `dist/PaintsDB-1.1.0-win-x64.zip` и откройте `PaintsDB.exe`. Приложение для Windows 10/11 x64 использует установленный системный WebView2. Python входит в EXE. Если на компьютере отсутствует движок, установите [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).

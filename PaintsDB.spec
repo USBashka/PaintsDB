@@ -17,4 +17,5 @@ unused_helpers = ('pywebview-android.jar', 'WebBrowserInterop.x86.dll', 'WebBrow
 a.datas = [entry for entry in a.datas if not entry[0].endswith(unused_helpers)]
 a.binaries = [entry for entry in a.binaries if not entry[0].endswith(unused_helpers)]
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name='PaintsDB', console=False, upx=False)
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name='PaintsDB', console=False, upx=False,
+          icon='paintsdb/ui/paintsdb.ico')

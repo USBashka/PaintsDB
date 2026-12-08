@@ -41,7 +41,8 @@ def create_window(bridge, *, title="PaintsDB", height=820):
 
 def start_window(callback, profile):
     import webview
-    webview.start(callback, gui="edgechromium", private_mode=True, storage_path=str(profile))
+    icon = Path(__file__).resolve().with_name("ui") / "paintsdb.ico"
+    webview.start(callback, gui="edgechromium", private_mode=True, storage_path=str(profile), icon=str(icon))
 
 
 def capture_preview(window, path):
